@@ -60,9 +60,10 @@ static void print_usage(const char * prog) {
             "  --seed <int>            Sampling seed (default: -1 for random)\n"
             "  --no-preprocess-prompt  Skip ref-wav silence trim and ref-text terminal punctuation\n"
             "  --chunk-duration <sec>  Long-form chunk duration (default: 15.0, <= 0 disables chunking)\n"
-            "  --chunk-threshold <sec> Activate chunking above this estimated duration (default: 30.0)\n\n"
+            "  --chunk-threshold <sec> Activate chunking above this estimated duration (default: 30.0)\n"
+            "  --stream-by-line        Flush synthesis at each newline, one WAV header per line (-o '-')\n\n"
             "Debug:\n"
-            "  --no-fa                 Disable flash attention (matches Python eager attention)\n"
+            "  --no-fa                 Disable flash attention\n"
             "  --clamp-fp16            Clamp hidden states to FP16 range\n"
             "  --dump <dir>            Dump intermediate tensors (f32) to <dir>\n"
             "  --llm-test <input.bin>  Full LLM forward, dump audio_logits\n"
@@ -211,6 +212,7 @@ static int run_tts_via_ov(const char * model_path,
                           bool         preprocess_prompt,
                           float        chunk_duration_sec,
                           float        chunk_threshold_sec,
+                          bool         stream_by_line,
                           uint64_t     seed_resolved,
                           const char * dump_dir,
                           const char * output_path,
@@ -299,7 +301,20 @@ static int run_tts_via_ov(const char * model_path,
         int    n_emitted = 0;
         size_t bytes_in  = 0;
 
+        // Line oriented streaming opens every utterance after the first
+        // with a fresh RIFF header, so a client can split the stream into
+        // one standalone WAV per line on the RIFF magic. The flag is armed
+        // when a line finishes and consumed lazily at the next audio, so a
+        // trailing or empty line never emits an orphan header.
+        bool need_header = false;
+
         auto synth_one = [&](const std::string & chunk_text) -> int {
+            if (need_header) {
+                if (!wav_stream_write_header(&ws)) {
+                    return 1;
+                }
+                need_header = false;
+            }
             ov_tts_params params;
             ov_tts_default_params(&params);
             params.text                = chunk_text.c_str();
@@ -332,7 +347,10 @@ static int run_tts_via_ov(const char * model_path,
         // Read loop: 4 KiB chunks, push to the incremental chunker, drain
         // ready chunks, synth each. Block on stdin between reads, no
         // polling. Suitable for piped LLM output that produces bytes at
-        // its own pace.
+        // its own pace. With --stream-by-line the read is line oriented:
+        // every newline drains the chunker so the line synthesises now,
+        // and the next line opens with a fresh RIFF header. Lines are
+        // text, an embedded NUL truncates the read at strlen.
         char   buf[4096];
         FILE * in = stdin;
 #if defined(_WIN32)
@@ -340,16 +358,37 @@ static int run_tts_via_ov(const char * model_path,
 #endif
 
         while (true) {
-            size_t r = fread(buf, 1, sizeof(buf), in);
+            bool   flush = false;
+            size_t r     = 0;
+            if (stream_by_line) {
+                if (fgets(buf, sizeof(buf), in) != nullptr) {
+                    r     = strlen(buf);
+                    flush = (r > 0 && buf[r - 1] == '\n');
+                }
+            } else {
+                r = fread(buf, 1, sizeof(buf), in);
+            }
+
             if (r > 0) {
                 bytes_in += r;
                 std::vector<std::string> ready = chunker.push_bytes(buf, r);
+
+                if (flush) {
+                    std::vector<std::string> tail = chunker.flush_eof();
+                    ready.insert(ready.end(), std::make_move_iterator(tail.begin()),
+                                 std::make_move_iterator(tail.end()));
+                }
+
                 for (const auto & ct : ready) {
                     if (synth_one(ct) != 0) {
                         wav_stream_close(&ws);
                         ov_free(ov);
                         return 1;
                     }
+                }
+
+                if (flush) {
+                    need_header = true;
                 }
             }
             if (feof(in) || ferror(in)) {
@@ -430,6 +469,7 @@ static int main_impl(int argc, char ** argv) {
     bool         preprocess_prompt      = true;
     float        chunk_duration_sec     = 15.0f;
     float        chunk_threshold_sec    = 30.0f;
+    bool         stream_by_line         = false;
     const char * ref_wav_path           = NULL;
     const char * ref_text_path          = NULL;
     const char * output_path            = NULL;
@@ -466,6 +506,8 @@ static int main_impl(int argc, char ** argv) {
             chunk_duration_sec = (float) atof(argv[++i]);
         } else if (strcmp(argv[i], "--chunk-threshold") == 0 && i + 1 < argc) {
             chunk_threshold_sec = (float) atof(argv[++i]);
+        } else if (strcmp(argv[i], "--stream-by-line") == 0) {
+            stream_by_line = true;
         } else if (strcmp(argv[i], "--ref-wav") == 0 && i + 1 < argc) {
             ref_wav_path = argv[++i];
         } else if (strcmp(argv[i], "--ref-text") == 0 && i + 1 < argc) {
@@ -533,7 +575,8 @@ static int main_impl(int argc, char ** argv) {
     if (tts_mode) {
         return run_tts_via_ov(model_path, codec_path, use_fa, clamp_fp16, ref_wav_path, ref_text_path, prompt_lang,
                               prompt_instruct, prompt_duration_sec, prompt_denoise, preprocess_prompt,
-                              chunk_duration_sec, chunk_threshold_sec, seed_resolved, dump_dir, output_path, wav_fmt);
+                              chunk_duration_sec, chunk_threshold_sec, stream_by_line, seed_resolved, dump_dir,
+                              output_path, wav_fmt);
     }
 
     BackendPair bp = backend_init("LM");
