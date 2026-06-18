@@ -85,6 +85,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libopenblas-dev pkg-config
 
+      # GGML_NATIVE=OFF: build a portable CPU baseline instead of the build runner's
+      # native arch. GitHub's Windows runners are AVX-512-capable Xeons, so a native
+      # build bakes /arch:AVX512 into the ggml CPU backend and then crashes with an
+      # illegal instruction (0xC000001D) on common AVX2-only CPUs (e.g. Intel Alder
+      # Lake i5-12400). With NATIVE off, MSVC defaults give AVX2+FMA+F16C, no AVX-512.
       - name: Configure (Windows)
         if: runner.os == 'Windows'
         shell: cmd
@@ -92,17 +97,21 @@ jobs:
           call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat" || ^
           call "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat" || ^
           call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
-          cmake -S . -B build -A x64 ${{ matrix.cmake_args }}
+          cmake -S . -B build -A x64 -DGGML_NATIVE=OFF ${{ matrix.cmake_args }}
 
       - name: Build (Windows)
         if: runner.os == 'Windows'
         shell: cmd
         run: cmake --build build --config Release -j %NUMBER_OF_PROCESSORS%
 
+      # GGML_NATIVE=OFF for the same portability reason as the Windows build above:
+      # the Linux x64 runner is an AVX-512 Xeon, so a native build would crash on
+      # AVX2-only x86 CPUs. No-op for the arm64 and macOS-universal targets (native
+      # is already off there - arm has no AVX, and multi-arch OSX can't use -march=native).
       - name: Configure (Unix)
         if: runner.os != 'Windows'
         shell: bash
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release ${{ matrix.cmake_args }}
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF ${{ matrix.cmake_args }}
 
       - name: Build (Unix)
         if: runner.os != 'Windows'
