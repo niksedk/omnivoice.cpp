@@ -71,6 +71,19 @@ jobs:
           cache: true
           stripdown: true
 
+      # The ggml Vulkan backend does find_package(SPIRV-Headers CONFIG REQUIRED),
+      # and the stripped-down SDK install above does not ship that CMake config.
+      # Install the SDK-matching SPIRV-Headers release into the SDK prefix, which
+      # ggml already appends to CMAKE_PREFIX_PATH via $ENV{VULKAN_SDK}.
+      - name: Install SPIRV-Headers (Windows Vulkan)
+        if: matrix.name == 'windows-x64-vulkan'
+        shell: bash
+        run: |
+          git clone --depth 1 --branch vulkan-sdk-1.3.290.0 https://github.com/KhronosGroup/SPIRV-Headers spirv-headers
+          cmake -S spirv-headers -B spirv-headers/build -DCMAKE_INSTALL_PREFIX="$VULKAN_SDK"
+          cmake --install spirv-headers/build --config Release
+          rm -rf spirv-headers
+
       - name: Install CUDA Toolkit (Windows CUDA)
         if: matrix.name == 'windows-x64-cuda'
         uses: Jimver/cuda-toolkit@v0.2.35
