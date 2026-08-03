@@ -63,14 +63,21 @@ if(NOT MSVC AND NOT GGML_SYCL)
     add_compile_definitions(_FORTIFY_SOURCE=2)
 endif()
 
-# CUDA architectures: cover Turing to Blackwell for distributed binaries.
+# CUDA architectures: cover Pascal to Blackwell for distributed binaries.
 # Users can override with -DCMAKE_CUDA_ARCHITECTURES=native for local builds.
+# Pascal (61: GTX 10xx / Quadro P-series) and Volta (70: V100, Titan V) need real
+# cubins here - the 75-virtual PTX baseline cannot JIT on a pre-Turing card, which
+# surfaced as "no kernel image is available for execution on the device" on a
+# Quadro P5000 (SubtitleEdit/subtitleedit#13061). Both archs are deprecated in
+# CUDA 12.x and removed in CUDA 13, hence the version gate.
 if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
     find_package(CUDAToolkit QUIET)
+    set(CMAKE_CUDA_ARCHITECTURES "75-virtual;80-virtual;86-real;89-real")
+    if(NOT CUDAToolkit_FOUND OR CUDAToolkit_VERSION VERSION_LESS "13.0")
+        set(CMAKE_CUDA_ARCHITECTURES "61-real;70-real;${CMAKE_CUDA_ARCHITECTURES}")
+    endif()
     if(CUDAToolkit_FOUND AND CUDAToolkit_VERSION VERSION_GREATER_EQUAL "12.8")
-        set(CMAKE_CUDA_ARCHITECTURES "75-virtual;80-virtual;86-real;89-real;120a-real;121a-real")
-    else()
-        set(CMAKE_CUDA_ARCHITECTURES "75-virtual;80-virtual;86-real;89-real")
+        set(CMAKE_CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES};120a-real;121a-real")
     endif()
 endif()
 
