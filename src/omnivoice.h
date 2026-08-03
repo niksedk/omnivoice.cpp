@@ -54,7 +54,7 @@ extern "C" {
 // There is no separate semver triple. The runtime build identity is the
 // git short hash + commit date string returned by ov_version(); for
 // binding compat checks, OV_ABI_VERSION is the only number that matters.
-#define OV_ABI_VERSION 2
+#define OV_ABI_VERSION 3
 
 // Returns a static string of the form "<git-hash> (<date>)" identifying
 // the exact commit this binary was built from. Safe to call from any
@@ -236,12 +236,23 @@ struct ov_tts_params {
     // stays empty on success. on_chunk NULL keeps the buffered path.
     ov_audio_chunk_cb on_chunk;
     void *            on_chunk_user_data;
+
+    // Output post filtering toggle for the buffered path. true (default)
+    // keeps the reference behaviour: silence removal, per utterance peak
+    // normalisation when no reference is set, and edge fade plus padding.
+    // false returns the raw decode at exactly T_override * hop samples, so a
+    // caller assembling its own timeline onto fixed slots (dubbing) gets a
+    // predictable segment length and owns its own edge shaping. Reference
+    // loudness matching (ref_rms scaling) is part of voice cloning and runs
+    // either way. Tail field: kept last for ABI growth, read only when
+    // abi_version >= 3. The streaming path always post filters.
+    bool postproc;
 };
 
 // Initialise to the standard defaults. Strings NULL, T_override 0,
 // chunk_duration_sec 15, chunk_threshold_sec 30, denoise true,
 // preprocess_prompt true, MaskGIT defaults as above, every reference
-// pointer NULL, dump_dir NULL, cancel NULL.
+// pointer NULL, dump_dir NULL, cancel NULL, postproc true.
 OV_API void ov_tts_default_params(struct ov_tts_params * p);
 
 // Run the full TTS synthesis. Resolves the instruct against the bundled
@@ -262,6 +273,40 @@ OV_API int ov_duration_sec_to_tokens(const struct ov_context * ov, float duratio
 // callers reading a packed .rvq stream need K to derive ref_T from the
 // code count. Returns 0 on a NULL handle.
 OV_API int ov_num_codebooks(const struct ov_context * ov);
+
+// Pre-encoded voice reference codes, the in-process equivalent of an
+// omnivoice-codec CLI encode. Plain POD: ref_codes is malloc allocated
+// by ov_extract_voice_ref, owned by the struct, released by
+// ov_voice_ref_free. Do not free the pointer directly nor reassign
+// without freeing first. Zero initialise before first use:
+// `struct ov_voice_ref ref = {0};`.
+//
+// ref_codes is the RVQ code matrix equivalent to a raw .rvq file, laid
+// out [num_codebooks, ref_T] row-major (T fastest), ready to feed back
+// through ov_tts_params.ref_audio_tokens / ref_T.
+struct ov_voice_ref {
+    int32_t * ref_codes;
+    int       ref_T;
+    int       num_codebooks;
+};
+
+// Extract reusable voice-clone codes from a decoded reference audio
+// buffer: mono float32 PCM at 24 kHz. Requires a codec-loaded handle.
+// Applies the same preprocessing as the omnivoice-codec CLI and the
+// --ref-wav synth path (RMS auto-gain, silence trim, hop truncation),
+// so the codes are bit-identical to both and round-trip directly through
+// ov_tts_params.ref_audio_tokens.
+//
+// On success fills out with a malloc-owned buffer. On failure leaves out
+// empty and stores a diagnostic in ov_last_error().
+OV_API enum ov_status ov_extract_voice_ref(struct ov_context *   ov,
+                                           const float *         ref_audio_24k,
+                                           int                   ref_n_samples,
+                                           struct ov_voice_ref * out);
+
+// Release the RVQ code buffer and reset the struct to empty. Safe on a
+// zero initialised struct.
+OV_API void ov_voice_ref_free(struct ov_voice_ref * ref);
 
 #ifdef __cplusplus
 }
