@@ -136,6 +136,7 @@ jobs:
         env:
           ARTIFACT: ${{ matrix.artifact }}
           WRAP: ${{ matrix.wrap_in_folder }}
+          CUDA_BUILD: ${{ matrix.name == 'windows-x64-cuda' }}
         run: |
           set -e
           stage="$RUNNER_TEMP/stage"
@@ -149,11 +150,37 @@ jobs:
             cp "$srcdir"/omnivoice-tts.exe \
                "$srcdir"/omnivoice-codec.exe \
                "$srcdir"/quantize.exe "$stage/"
-            # Bundle every DLL the build produced (ggml backends + their runtime deps,
-            # e.g. cudart64_12.dll, cublas64_12.dll, vulkan-1 loader if it lands here).
+            # Bundle every DLL the build produced (the ggml backends).
             shopt -s nullglob
             for dll in "$srcdir"/*.dll; do cp "$dll" "$stage/"; done
             shopt -u nullglob
+
+            # The CUDA redistributables are NOT among them: ggml-cuda.dll imports
+            # cudart64_*.dll and cublas64_*.dll (which in turn loads cublasLt64_*.dll),
+            # and CMake leaves those in the toolkit - they never land in build/Release.
+            # Shipping without them makes omnivoice-tts.exe die at load time with
+            # 0xC0000135 STATUS_DLL_NOT_FOUND (Subtitle Edit reports it as "exit code
+            # -1073741515") on every machine without a CUDA toolkit installed, which is
+            # every end user. See SubtitleEdit/subtitleedit#13196. Copy them from
+            # $CUDA_PATH like niksedk/qwen3-tts.cpp does, and fail the build rather than
+            # publish another silently broken CUDA zip.
+            if [ "$CUDA_BUILD" = "true" ]; then
+              cudaroot="$(cygpath -u "$CUDA_PATH")"
+              # Version-agnostic globs so a CUDA major bump (64_12 -> 64_13) does not
+              # silently reintroduce the bug; CUDA 13 also moved the DLLs to bin/x64.
+              for lib in cudart64_ cublas64_ cublasLt64_; do
+                found=false
+                for dll in "$cudaroot"/bin/"$lib"*.dll "$cudaroot"/bin/x64/"$lib"*.dll; do
+                  [ -f "$dll" ] || continue
+                  cp "$dll" "$stage/"
+                  found=true
+                done
+                if [ "$found" != "true" ]; then
+                  echo "::error::Missing CUDA redistributable ${lib}*.dll under $cudaroot"
+                  exit 1
+                fi
+              done
+            fi
           else
             cp build/omnivoice-tts build/omnivoice-codec build/quantize "$stage/"
             shopt -s nullglob
