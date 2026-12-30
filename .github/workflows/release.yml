@@ -38,7 +38,7 @@ jobs:
             wrap_in_folder: false
 
           - name: macos-universal-cpu-metal
-            runner: macos-14
+            runner: macos-15
             artifact: omnivoice-macos-universal-cpu-metal.zip
             cmake_args: '-DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON'
             wrap_in_folder: true
@@ -66,7 +66,7 @@ jobs:
         if: matrix.name == 'windows-x64-vulkan'
         uses: jakoch/install-vulkan-sdk-action@v1
         with:
-          vulkan_version: 1.3.290.0
+          vulkan_version: 1.4.304.1
           install_runtime: true
           cache: true
           stripdown: true
@@ -79,7 +79,7 @@ jobs:
         if: matrix.name == 'windows-x64-vulkan'
         shell: bash
         run: |
-          git clone --depth 1 --branch vulkan-sdk-1.3.290.0 https://github.com/KhronosGroup/SPIRV-Headers spirv-headers
+          git clone --depth 1 --branch vulkan-sdk-1.4.304.1 https://github.com/KhronosGroup/SPIRV-Headers spirv-headers
           cmake -S spirv-headers -B spirv-headers/build -DCMAKE_INSTALL_PREFIX="$VULKAN_SDK"
           cmake --install spirv-headers/build --config Release
           rm -rf spirv-headers
