@@ -92,6 +92,19 @@ jobs:
           method: 'network'
           sub-packages: '["nvcc", "cudart", "cublas", "cublas_dev", "thrust", "visual_studio_integration"]'
 
+      - name: Install NVML header for GGML (CUDA 12.9.1)
+        if: matrix.name == 'windows-x64-cuda'
+        shell: pwsh
+        run: |
+          $url = 'https://developer.download.nvidia.com/compute/cuda/redist/cuda_nvml_dev/windows-x86_64/cuda_nvml_dev-windows-x86_64-12.9.79-archive.zip'
+          curl.exe -fsSL --retry 4 $url -o nvml.zip
+          if ((Get-FileHash nvml.zip -Algorithm SHA256).Hash -ne '1894b70c5487a739c740929263fa3fbca80e53790647abc02b74eac024b97be8') {
+            throw 'Invalid NVML archive checksum'
+          }
+          Expand-Archive nvml.zip -DestinationPath nvml
+          Copy-Item 'nvml/*/include/nvml.h' "$env:CUDA_PATH/include/nvml.h" -Force
+          if (!(Test-Path "$env:CUDA_PATH/include/nvml.h")) { throw 'Missing NVML header' }
+
       - name: Install OpenBLAS (Linux)
         if: runner.os == 'Linux'
         run: |
